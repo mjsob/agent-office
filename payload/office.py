@@ -4510,6 +4510,9 @@ def update_info():
     if info["available"] and not info["installable"] and info["state"] == "idle":
         info["message"] = LOCAL_EDITION_UPDATE_TEXT if local_edition else "설치기로 설치한 Office에서만 바로 업데이트할 수 있어요."
     review = update_review_view()
+    # 이미 끝난 업데이트 기록(applied·restored)은 더 새 버전이 나오면 지난 일이라 알림을 막지 않아요.
+    if review and review.get("state") in {"applied", "restored"} and info["available"]:
+        review = None
     if review:
         if review.get("merge_job"):
             job = update_review_job(review)
