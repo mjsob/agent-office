@@ -7583,7 +7583,7 @@ def running():
         f.unlink(missing_ok=True)
         return None
     except PermissionError:
-        return info   # 접근이 막혔다고 이미 켜진 서버를 새로 띄우지 않음
+        pass   # 다른 사용자의 프로세스: 재부팅 뒤 PID가 재사용됐을 수 있으니 포트로 확인
     try:
         socket.create_connection(("127.0.0.1", info["port"]), timeout=1).close()
     except ConnectionRefusedError:
