@@ -2131,15 +2131,16 @@ function renderTimeline(msgs, jobs) {
   lazyFoldBodies.clear();
   const rv = restoreView && !restoreView.tlDone ? restoreView : null;   // 대화를 옮긴 직후: 그 대화에서 보던 위치로
   const pin = pinOld; pinOld = null;   // 지난 요청을 접은 직후: 접은 줄이 같은 자리에 오게
-  const stick = pin ? false : rv ? rv.bottom || forceBottom : forceBottom || sec.scrollHeight - sec.scrollTop - sec.clientHeight < 40;
+  const focus = focusOld; focusOld = null;   // 지난 요청을 펼친 직후: 펼친 묶음 맨 위로
+  const stick = pin || focus != null ? false : rv ? rv.bottom || forceBottom : forceBottom || sec.scrollHeight - sec.scrollTop - sec.clientHeight < 40;
   forceBottom = false;
   if (rv) rv.tlDone = true;
   // 위쪽을 읽던 중이면, 보던 요청 묶음이 다시 그린 뒤에도 같은 위치에 오게 기억 (위 요청이 접혀도 화면이 안 튀게)
-  const anchor = stick || rv ? null : [...tl.querySelectorAll(".thread[id]")].find(el => el.getBoundingClientRect().bottom > sec.getBoundingClientRect().top);
+  const anchor = stick || rv || focus != null ? null : [...tl.querySelectorAll(".thread[id]")].find(el => el.getBoundingClientRect().bottom > sec.getBoundingClientRect().top);
   const anchorId = anchor?.id, anchorTop = anchor?.getBoundingClientRect().top;
   // 묶음 안에서 읽던 중이면 보던 메시지를 따로 기억: 위쪽 진행 기록이 접혀도 읽던 줄이 안 움직이게
   const secTop = sec.getBoundingClientRect().top;
-  const msgAnchor = stick || rv ? null : [...tl.querySelectorAll("[data-msg-key]")].find(el => el.getBoundingClientRect().bottom > secTop);
+  const msgAnchor = stick || rv || focus != null ? null : [...tl.querySelectorAll("[data-msg-key]")].find(el => el.getBoundingClientRect().bottom > secTop);
   const msgKey = msgAnchor?.dataset.msgKey, msgTop = msgAnchor?.getBoundingClientRect().top;
   // 끝난 요청이 쌓이면 최근 KEEP개만 펼치고, 그 이전은 맨 위 '이전 요청 N건'에 한 줄씩 압축 (눌러서 개별로 펼침)
   // 대화에서 지운(취소한) 요청은 묶음째 숨김. 요청 순서로 번호를 맞추는 threads()엔 전체 목록을 넘김
@@ -2159,18 +2160,37 @@ function renderTimeline(msgs, jobs) {
   const rest = head.filter(x => !oldSet.has(x)).concat(items.slice(cut));
   // 펼친 지난 요청은 위에 '접기'를 두고, 펼친 게 2건 이상이면 '이전 요청 N건' 줄에 '모두 접기'를 둬요
   const oldRow = x => expandedOld.has(x.job.id) ? `<div class="oldopen" data-old="${x.job.id}"><div class="oldbar"><span>요청 ${x.job.id}</span><button type="button" class="oldclose" onclick="collapseOld(${x.job.id}, this)">접기</button></div>${threadHtml(x)}</div>`
-    : `<div class="oldrow" data-old="${x.job.id}" role="button" tabindex="0" onclick="expandedOld.add(${x.job.id});lastSig='';refresh()">
+    : `<div class="oldrow" data-old="${x.job.id}" role="button" tabindex="0" onclick="openOld(${x.job.id})">
         <span class="no">${x.job.id}</span><span class="q">${esc(firstLine(x.req?.text || x.job.text))}</span>
         ${briefOf(x.job) ? `<span class="a">→ ${esc(briefOf(x.job))}</span>` : ""}</div>`;
-  const openedOld = old.filter(x => !x.m && expandedOld.has(x.job.id)).length;
+  // 요청 번호 없는 단독 대화는 사용자 질문마다 한 묶음으로 보고, 기본은 한 줄로 접어요
+  const groups = [], groupOf = new Map();
+  for (const x of old) {
+    if (!x.m) continue;
+    const last = groups[groups.length - 1], prev = old[old.indexOf(x) - 1];
+    if (last && prev?.m && x.m.from !== "user") last.items.push(x);
+    else groups.push({key: "m" + (x.m.id ?? x.m.ts ?? groups.length), items: [x]});
+    groupOf.set(x, groups[groups.length - 1]);
+  }
+  const chatRow = g => {
+    const first = g.items[0].m, more = g.items.length > 1 ? ` · ${g.items.length}건` : "";
+    const who = `${esc(NAME[first.from] || first.from)} → ${esc(first.to === "all" ? "모두" : NAME[first.to] || first.to)}`;
+    return expandedOld.has(g.key)
+      ? `<div class="oldopen" data-old="${g.key}"><div class="oldbar"><span>${who}${more}</span><button type="button" class="oldclose" onclick="collapseOld('${g.key}', this)">접기</button></div>${g.items.map(y => msgHtml(y.m, true)).join("")}</div>`
+      : `<div class="oldrow oldchat" data-old="${g.key}" role="button" tabindex="0" onclick="openOld('${g.key}')">
+        <span class="no">${esc(when(first))}</span><span class="q">${who}</span><span class="a">${esc(firstLine(first.text || ""))}${more}</span></div>`;
+  };
+  const openedOld = old.filter(x => !x.m && expandedOld.has(x.job.id)).length + groups.filter(g => expandedOld.has(g.key)).length;
   const collapseAll = openedOld >= 2 ? `<button type="button" class="oldcollapse" onclick="collapseAllOld(event, this)">모두 접기</button>` : "";
-  const oldBlock = old.length ? fold("old", (oldN ? `이전 요청 ${oldN}건` : `이전 대화 ${old.length}건`) + collapseAll, () => `<div class="oldlist">${old.map(x => x.m ? msgHtml(x.m, true) : oldRow(x)).join("")}</div>`, "older") : "";
+  const oldBlock = old.length ? fold("old", (oldN ? `이전 요청 ${oldN}건` : `이전 대화 ${old.length}건`) + collapseAll, () => `<div class="oldlist">${old.map(x => x.m ? (groupOf.get(x).items[0] === x ? chatRow(groupOf.get(x)) : "") : oldRow(x)).join("")}</div>`, "older") : "";
   const empty = !items.length;
   tl.classList.toggle("empty-timeline", empty);
   tl.innerHTML = empty ? '<div class="empty-conversation">대화가 없어요</div>' : oldBlock + chrono(rest).map(x => x.m ? msgHtml(x.m) : threadHtml(x, x.part)).join("");
   bindTimelineFolds(tl);
   const pinEl = pin && (pin.id === "old" ? tl.querySelector('details.fold[data-k="old"]') : tl.querySelector(`.oldrow[data-old="${pin.id}"]`));
-  if (pinEl) sec.scrollTop += pinEl.getBoundingClientRect().top - sec.getBoundingClientRect().top - pin.top;
+  const focusEl = focus != null && tl.querySelector(`.oldopen[data-old="${focus}"]`);
+  if (focusEl) sec.scrollTop += focusEl.getBoundingClientRect().top - sec.getBoundingClientRect().top - 8;
+  else if (pinEl) sec.scrollTop += pinEl.getBoundingClientRect().top - sec.getBoundingClientRect().top - pin.top;
   else if (stick) sec.scrollTop = sec.scrollHeight;
   else if (rv) {
     const saved = rv.anchorId && document.getElementById(rv.anchorId);
@@ -2188,6 +2208,9 @@ function renderTimeline(msgs, jobs) {
 }
 // 펼친 지난 요청을 다시 한 줄로 접어요. 접은 뒤에도 그 줄이 화면 같은 자리에 오게 위치를 기억해요
 let pinOld = null;
+// 한 줄을 눌러 펼친 직후: 펼친 묶음 맨 위가 화면 위쪽에 오게 해요(맨 아래 고정은 이때 풀어요)
+let focusOld = null;
+function openOld(id) { expandedOld.add(id); focusOld = id; lastSig = ""; refresh(); }
 function collapseOld(id, btn) {
   const sec = $("#timeline").parentElement, box = btn.closest(".oldopen") || btn;
   pinOld = {id, top: box.getBoundingClientRect().top - sec.getBoundingClientRect().top};
