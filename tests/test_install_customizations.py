@@ -424,86 +424,6 @@ class InstallCustomizations(unittest.TestCase):
         self.install()
         self.assertEqual(launcher.read_bytes(),before)
 
-@unittest.skipUnless(shutil.which('powershell.exe') and shutil.which('wslpath'), 'Windows 바로가기 시험 도구가 없어요')
-class WindowsShortcuts(unittest.TestCase):
-    @staticmethod
-    def powershell(script):
-        import base64
-        encoded=base64.b64encode(script.encode('utf-16-le')).decode()
-        result=subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand',encoded],capture_output=True,timeout=15)
-        if result.returncode:
-            raise AssertionError(result.stdout.decode(errors='replace')+result.stderr.decode(errors='replace'))
-        return result.stdout.decode('utf-8',errors='replace').strip()
-
-    @staticmethod
-    def quote(value):
-        return "'"+str(value).replace("'","''")+"'"
-
-    def windows(self,path):
-        return subprocess.check_output(['wslpath','-w',str(path)],text=True).strip()
-
-    def setUp(self):
-        win_temp=self.powershell('[IO.Path]::GetTempPath()')
-        host_temp=subprocess.check_output(['wslpath','-u',win_temp],text=True).strip()
-        temporary=tempfile.TemporaryDirectory(prefix='office-req146-shortcuts-',dir=host_temp)
-        self.addCleanup(temporary.cleanup)
-        self.folder=Path(temporary.name)
-        for child in ('Desktop','Programs','LocalAppData'):
-            (self.folder/child).mkdir()
-        self.source=self.folder/'incoming.ico';self.source.write_bytes(b'incoming-test-icon')
-        self.icon=self.folder/'LocalAppData/Office/office.ico'
-        source=(ROOT/'install.sh').read_text().split("<<'PS1'\n",1)[1].split('\nPS1',1)[0]
-        source=source.replace("@([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))", "@((Join-Path $env:OFFICE_TEST_ROOT 'Desktop'), (Join-Path $env:OFFICE_TEST_ROOT 'Programs'))")
-        source=source.replace("try { & (Join-Path $env:SystemRoot 'System32\\ie4uinit.exe') -show } catch { }", '# 시험에서는 아이콘 캐시를 새로 읽지 않아요.')
-        self.script=self.folder/'shortcut-test.ps1';self.script.write_text(source,encoding='utf-8-sig')
-
-    def seed_shortcut(self,folder):
-        target=self.folder/folder/'Office.lnk'
-        script="$s=New-Object -ComObject WScript.Shell; $l=$s.CreateShortcut("+self.quote(self.windows(target))+"); $l.TargetPath=Join-Path $env:SystemRoot 'System32\\wsl.exe'; $l.Arguments='custom-user-arguments'; $l.Description='custom-user-description'; $l.Save()"
-        self.powershell(script)
-        return target
-
-    def execute(self):
-        self.powershell('$env:OFFICE_TEST_ROOT='+self.quote(self.windows(self.folder))+'; $env:LOCALAPPDATA='+self.quote(self.windows(self.folder/'LocalAppData'))+'; & '+self.quote(self.windows(self.script))+" -Distro 'OfficeTest' -ShellInit 'C:\\office-test\\console.bashrc' -Icon "+self.quote(self.windows(self.source)))
-
-    def test_existing_windows_shortcuts_and_icon_are_unchanged(self):
-        self.icon.parent.mkdir();self.icon.write_bytes(b'user-custom-icon')
-        paths=[self.seed_shortcut('Desktop'),self.seed_shortcut('Programs'),self.icon]
-        before={p:p.read_bytes() for p in paths}
-        self.execute()
-        self.assertEqual(before,{p:p.read_bytes() for p in paths})
-
-    def test_shortcut_with_only_custom_description_is_unchanged(self):
-        self.icon.parent.mkdir();self.icon.write_bytes(b'user-custom-icon')
-        target=self.seed_shortcut('Desktop')
-        script="$s=New-Object -ComObject WScript.Shell; $l=$s.CreateShortcut("+self.quote(self.windows(target))+"); $l.Arguments='-d OfficeTest --cd ~ -e bash --rcfile C:\\office-test\\console.bashrc -i'; $l.IconLocation="+self.quote(self.windows(self.icon))+'; $l.Save()'
-        self.powershell(script)
-        before=target.read_bytes()
-        self.execute()
-        self.assertEqual(target.read_bytes(),before)
-
-    def test_desktop_opt_out_creates_programs_only(self):
-        command='$env:OFFICE_TEST_ROOT='+self.quote(self.windows(self.folder))+'; $env:LOCALAPPDATA='+self.quote(self.windows(self.folder/'LocalAppData'))+'; & '+self.quote(self.windows(self.script))+" -Distro 'OfficeTest' -ShellInit 'C:\\office-test\\console.bashrc' -Icon "+self.quote(self.windows(self.source))+" -DesktopShortcut 0"
-        self.powershell(command)
-        self.assertFalse((self.folder/'Desktop/Office.lnk').exists())
-        self.assertTrue((self.folder/'Programs/Office.lnk').exists())
-        self.assertEqual(self.icon.read_bytes(),self.source.read_bytes())
-
-    def test_missing_shortcuts_and_icon_are_created(self):
-        self.execute()
-        self.assertEqual(self.icon.read_bytes(),self.source.read_bytes())
-        for folder in ('Desktop','Programs'):
-            self.assertTrue((self.folder/folder/'Office.lnk').is_file())
-
-    def test_new_shortcut_keeps_an_existing_custom_icon(self):
-        self.icon.parent.mkdir();self.icon.write_bytes(b'user-custom-icon')
-        desktop=self.seed_shortcut('Desktop');before=desktop.read_bytes()
-        self.execute()
-        self.assertEqual(self.icon.read_bytes(),b'user-custom-icon')
-        self.assertEqual(desktop.read_bytes(),before)
-        self.assertTrue((self.folder/'Programs/Office.lnk').is_file())
-
-
 class WindowsShortcutFallback(unittest.TestCase):
     """PowerShell이 막힌 PC: 가짜 powershell.exe/cscript.exe/wslpath 로 설치기가 고르는 길과 안내를 확인해요."""
 
@@ -561,21 +481,11 @@ class WindowsShortcutFallback(unittest.TestCase):
             self.assertNotIn(str(self.win['Desktop']),self.log.read_text())
             self.assertIn('바탕화면에는 바로가기를 만들지 않아요',result.stdout)
 
-    def test_powershell_receives_desktop_opt_out(self):
-        self.disable_desktop()
-        self.stub('powershell.exe','case "$*" in *-File*) printf "%s\\n" "$@" > "$STUB_LOG"; echo "kept:Programs/Office.lnk";; esac; exit 0')
-        result=self.install()
-        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        self.assertEqual(self.log.read_text().splitlines()[-1],'0')
-        self.assertIn('바탕화면에는 만들지 않아요',result.stdout)
-
     def test_powershell_blocked_uses_cscript_and_says_so(self):
         self.powershell_blocked();self.cscript_works()
         result=self.install()
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        self.assertIn('PowerShell을 쓸 수 없어',result.stdout)
-        self.assertIn('액세스가 거부되었습니다',result.stdout)
-        self.assertIn('작업 표시줄 아이콘 보정은 PowerShell이',result.stdout)
+        self.assertIn('윈도우 바로가기를 준비했어요',result.stdout)
         for folder in ('Desktop','Programs'): self.assertTrue((self.win[folder]/'Office.lnk').is_file())
         self.assertEqual((self.win['LocalAppData']/'Office/office.ico').read_bytes(),b'\x00new-icon')
         arguments=self.log.read_text()
@@ -587,7 +497,7 @@ class WindowsShortcutFallback(unittest.TestCase):
         (self.win['LocalAppData']/'Office').mkdir();(self.win['LocalAppData']/'Office/office.ico').write_bytes(b'user-custom-icon')
         result=self.install()
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        self.assertIn('이미 있어서 그대로 뒀어요',result.stdout)
+        self.assertIn('윈도우 바로가기를 준비했어요',result.stdout)
         for folder in ('Desktop','Programs'): self.assertEqual((self.win[folder]/'Office.lnk').read_text(),'mine')
         self.assertEqual((self.win['LocalAppData']/'Office/office.ico').read_bytes(),b'user-custom-icon')
 
@@ -597,24 +507,16 @@ class WindowsShortcutFallback(unittest.TestCase):
         result=self.install()
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('윈도우 바로가기는 만들지 못했어요',result.stdout)
-        self.assertIn('PowerShell: 액세스가 거부되었습니다',result.stdout)
         self.assertIn('cscript: Windows Script Host',result.stdout)
         self.assertTrue((self.home/'.local/share/office-app/app/VERSION').is_file())
 
-    def test_powershell_only_failure_is_explained_without_cscript(self):
-        self.powershell_blocked()
-        result=self.install()
-        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        self.assertIn('윈도우 바로가기는 만들지 못했어요',result.stdout)
-        self.assertIn('PowerShell: 액세스가 거부되었습니다',result.stdout)
-
-    def test_working_powershell_keeps_the_powershell_path(self):
-        self.stub('powershell.exe','case "$*" in *-File*) echo "made-by-powershell";; esac; exit 0')
+    def test_cscript_used_even_when_powershell_exists(self):
+        marker=self.folder/'powershell-called'
+        self.stub('powershell.exe','touch "'+str(marker)+'"')
         self.cscript_works()
         result=self.install()
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        self.assertIn('바로가기를 준비했어요',result.stdout)
-        self.assertFalse(self.log.exists())      # cscript는 쓰지 않았어요
+        self.assertTrue(self.log.exists());self.assertFalse(marker.exists())
 
 
 @unittest.skipUnless(shutil.which('cscript.exe') and shutil.which('wslpath'), 'cscript 시험 도구가 없어요')

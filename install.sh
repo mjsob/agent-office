@@ -432,68 +432,8 @@ windows_shortcut_done=0
 desktop_shortcut=1
 # 이 PC에서 바탕화면 바로가기를 끈 설정은 업데이트 뒤에도 유지해요.
 [[ ! -e $HOME/.config/office/no-desktop-shortcut ]] || desktop_shortcut=0
-if (( shortcut )) && [[ $platform == Linux && -n ${WSL_DISTRO_NAME:-} ]] && command -v wslpath >/dev/null && { command -v powershell.exe >/dev/null || command -v cscript.exe >/dev/null; }; then
+if (( shortcut )) && [[ $platform == Linux && -n ${WSL_DISTRO_NAME:-} ]] && command -v wslpath >/dev/null; then
   if [[ $prefix =~ ^[A-Za-z0-9._/-]+$ && $WSL_DISTRO_NAME =~ ^[A-Za-z0-9._-]+$ ]]; then
-    # PowerShell이 막힌 PC(보안 정책 등)에서는 조용히 실패하지 않고 이유를 알려 주며, cscript(WSH)로 대신 만들어요.
-    ps_usable=0
-    ps_reason=
-    if command -v powershell.exe >/dev/null; then
-      if ps_probe=$(timeout 15 powershell.exe -NoProfile -NonInteractive -Command 'exit 0' 2>&1 </dev/null); then ps_usable=1
-      else ps_reason=$(printf '%s' "$ps_probe" | tr -d '\r' | tr '\n' ' ' | head -c 160); fi
-    else
-      ps_reason='powershell.exe를 찾지 못했어요'
-    fi
-    if (( ps_usable )); then
-      cat > "$staging/office-shortcut.ps1" <<'PS1'
-param([string]$Distro, [string]$ShellInit, [string]$Icon, [string]$PrevSha, [int]$DesktopShortcut = 1)
-$ErrorActionPreference = 'Stop'
-$dir = Join-Path $env:LOCALAPPDATA 'Office'
-New-Item -ItemType Directory -Force -Path $dir | Out-Null
-$ico = Join-Path $dir 'office.ico'
-# 직접 바꾼 아이콘은 덮지 않는다. 없거나, 지난 설치가 둔 그대로일 때만 바꾼다.
-$newSha = (Get-FileHash -LiteralPath $Icon -Algorithm SHA256).Hash.ToLower()
-if (-not (Test-Path -LiteralPath $ico)) { Copy-Item -LiteralPath $Icon -Destination $ico }
-else {
-  $curSha = (Get-FileHash -LiteralPath $ico -Algorithm SHA256).Hash.ToLower()
-  if ($curSha -ne $newSha -and $PrevSha -and $curSha -eq $PrevSha.ToLower()) { Copy-Item -LiteralPath $Icon -Destination $ico -Force }
-}
-$wsl = Join-Path $env:SystemRoot 'System32\wsl.exe'
-$shell = New-Object -ComObject WScript.Shell
-$made = @()
-$folders = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))
-foreach ($folder in $folders) {
-  if (-not $DesktopShortcut -and $folder -eq $folders[0]) { continue }
-  if (-not $folder) { continue }
-  $path = Join-Path $folder 'Office.lnk'
-  if (Test-Path -LiteralPath $path) {
-    # 이미 있는 Office.lnk는 누가 만들었는지 알 수 없어 그대로 둔다.
-    $made += "kept:$path"
-    continue
-  }
-  $lnk = $shell.CreateShortcut($path)
-  $lnk.TargetPath = $wsl
-  $lnk.Arguments = "-d $Distro --cd ~ -e bash --rcfile $ShellInit -i"
-  $lnk.IconLocation = $ico
-  $lnk.Description = 'Office'
-  $lnk.Save()
-  $made += $path
-}
-# 같은 경로의 아이콘을 바꿔도 탐색기가 예전 그림을 보여 주지 않게 아이콘 캐시를 새로 읽혀요
-try { & (Join-Path $env:SystemRoot 'System32\ie4uinit.exe') -show } catch { }
-$made -join "`n"
-PS1
-      if made=$(timeout 30 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(wslpath -w "$staging/office-shortcut.ps1")" \
-          "$WSL_DISTRO_NAME" "$prefix/bin/office-console.bashrc" "$(wslpath -w "$prefix/app/office.ico")" "$prev_ico_sha" "$desktop_shortcut" 2>&1 | tr -d '\r') && [[ -n $made ]]; then
-        if (( desktop_shortcut )); then
-          printf '바로가기를 준비했어요. 바탕화면이나 시작 메뉴의 Office를 누르면 앱 창으로 열려요.\n'
-        else
-          printf '시작 메뉴의 Office 바로가기를 준비했어요. 바탕화면에는 만들지 않아요.\n'
-        fi
-        windows_shortcut_done=1
-      else
-        ps_reason=$(printf '%s' "${made:-실행 결과가 비어 있어요}" | tr '\n' ' ' | head -c 160)
-      fi
-    fi
     if (( ! windows_shortcut_done )) && command -v cscript.exe >/dev/null; then
       cat > "$staging/office-shortcut.js" <<'JS'
 var sh = new ActiveXObject("WScript.Shell");
@@ -541,12 +481,7 @@ JS
         shortcut_folders=("$programs_dir")
         if (( desktop_shortcut )); then shortcut_folders=("$desktop_dir" "$programs_dir"); fi
         if made=$(timeout 30 cscript.exe //nologo "$js_win" make "$WSL_DISTRO_NAME" "$prefix/bin/office-console.bashrc" "$(wslpath -w "$icon_dir/office.ico")" "${shortcut_folders[@]}" 2>&1 </dev/null | tr -d '\r') && [[ $made == *made:* || $made == *kept:* ]]; then
-          if [[ $made == *made:* ]]; then
-            printf 'PowerShell을 쓸 수 없어(%s) 대신 cscript로 바로가기를 만들었어요.\n' "${ps_reason:-사유 없음}"
-          else
-            printf '바로가기가 이미 있어서 그대로 뒀어요. (PowerShell은 쓸 수 없는 상태예요: %s)\n' "${ps_reason:-사유 없음}"
-          fi
-          printf '작업 표시줄 아이콘 보정은 PowerShell이 있어야 해서 이번에는 적용되지 않아요.\n'
+          printf '윈도우 바로가기를 준비했어요.\n'
           if (( ! desktop_shortcut )); then printf '바탕화면에는 바로가기를 만들지 않아요.\n'; fi
           windows_shortcut_done=1
         else
@@ -558,9 +493,7 @@ JS
     fi
     if (( ! windows_shortcut_done )); then
       printf '윈도우 바로가기는 만들지 못했어요. office 명령으로 실행하세요.\n'
-      [[ -z ${ps_reason:-} ]] || printf '  PowerShell: %s\n' "$ps_reason"
-      [[ -z ${js_reason:-} ]] || printf '  cscript: %s\n' "$js_reason"
-      printf '  PowerShell이 막힌 PC에서는 작업 표시줄 아이콘 보정과 창 앞으로 가져오기도 적용되지 않아요.\n'
+      printf '  cscript: %s\n' "${js_reason:-cscript.exe를 찾지 못했어요}"
     fi
   else
     printf '설치 경로에 특수 문자가 있어 윈도우 바로가기는 만들지 않았어요.\n'
@@ -568,7 +501,7 @@ JS
 fi
 
 # WSL이면 Windows 도우미(office-win.exe)를 이 PC에서 빌드해요. 작업 표시줄 아이콘·창 앞으로 가져오기·디스크 줄이기를
-# PowerShell 없이도 쓰게 해 줘요. 실패해도 설치는 계속하고, 그 경우엔 PowerShell 경로를 써요.
+# 실패해도 설치는 계속해요. 도우미가 없으면 해당 기능을 사용할 수 없어요.
 if [[ $platform == Linux && -n ${WSL_DISTRO_NAME:-} && -f $prefix/app/office_win_build.sh ]]; then
   win_helper=$(timeout 180 bash "$prefix/app/office_win_build.sh" "$prefix/app" 2>/dev/null </dev/null | tail -n 1 || true)
   win_helper_ok=$(printf '%s' "$win_helper" | "$python_bin" -c 'import json,sys
@@ -580,11 +513,11 @@ print("1" if d.get("ok") is True else "0"); print(d.get("reason") or "빌드 결
     printf '%s' "$win_helper" | "$python_bin" -c 'import json,sys,os
 d=json.loads(sys.stdin.read()); p=sys.argv[1]
 tmp=p+".tmp"; open(tmp,"w").write(json.dumps({"path":d["path"],"api":1})+"\n"); os.replace(tmp,p)' "$prefix/windows-helper.json" 2>/dev/null || true
-    printf 'Windows 도우미를 준비했어요. PowerShell이 막힌 PC에서도 아이콘 보정과 디스크 줄이기를 쓸 수 있어요.\n'
+    printf 'Windows 도우미를 준비했어요. 아이콘 보정과 디스크 줄이기를 쓸 수 있어요.\n'
   else
     rm -f -- "$prefix/windows-helper.json"
     printf 'Windows 도우미를 만들지 못했어요: %s\n' "$(printf '%s\n' "$win_helper_ok" | tail -n 1)"
-    printf '  PowerShell이 되는 PC에서는 지금처럼 쓸 수 있어요. 막힌 PC에서는 아이콘 보정·디스크 줄이기가 꺼져요.\n'
+    printf '  도우미가 없어 아이콘 보정·창 앞으로 가져오기·디스크 줄이기를 사용할 수 없어요.\n'
   fi
 fi
 

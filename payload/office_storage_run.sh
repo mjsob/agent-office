@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Windows 독립 실행창에서 진행률을 보고 중단해요. 관리자 승인 전에는 WSL을 끄지 않아요.
+# Windows 독립 실행창에서 진행률을 보고 중단해요. 실행창이 열리기 전에는 WSL을 끄지 않아요.
 set -euo pipefail
+# WSL 안에서 띄운 Windows 프로그램이 다시 연 셸은 PATH에 System32가 빠질 수 있어요.
+command -v cmd.exe >/dev/null 2>&1 || for d in /mnt/c/WINDOWS/system32 /mnt/c/Windows/System32; do [ -x "$d/cmd.exe" ] && { PATH=$PATH:$d; break; }; done
 here=$(cd "$(dirname "$0")" && pwd)
-# Office 앱 폴더에서 실행해요. Windows 쪽 실행 파일(office-win.exe)이 되면 그걸 쓰고, 안 되면 PowerShell 파일로 대신해요.
-legacy_names="CompactOperation.cs OfficeConsole.cs common.ps1 compact.ps1 install-recovery.ps1 measure.ps1 recover.ps1 reopen-office.ps1 run.ps1 status.ps1"
 mode=${1:-run}
 case "$mode" in run|--dry-run|--status|--result|--cancel|--recover|--install) ;; *) echo "알 수 없는 옵션이에요: $mode" >&2; exit 64 ;; esac
 distro=${WSL_DISTRO_NAME:-}
@@ -13,40 +13,27 @@ dest="$win_local/wsl-compact"
 exe="$win_local/Office/office-win.exe"
 dest_w=$(wslpath -w "$dest")
 exe_w=$(wslpath -w "$exe")
-host=''
-if [ "${OFFICE_WIN_HOST:-}" != ps ] && [ -f "$exe" ] && timeout 15 "$exe" probe </dev/null 2>/dev/null | tr -d '\r' | grep -q '"ok":true';then host=exe
-elif [ "${OFFICE_WIN_HOST:-}" != exe ] && command -v powershell.exe >/dev/null && ps_note=$(timeout 20 powershell.exe -NoProfile -NonInteractive -Command 'if($ExecutionContext.SessionState.LanguageMode -ne "FullLanguage"){exit 3}' 2>&1 </dev/null);then host=ps;fi
-if [ -z "$host" ] && [ "$mode" != '--result' ];then
-  echo '이 PC에서는 디스크 줄이기를 쓸 수 없어요: PowerShell과 Office 도우미(office-win.exe)를 모두 실행할 수 없어요.' >&2;exit 5
+if [ "$mode" != '--result' ] && ! { [ -f "$exe" ] && timeout 15 "$exe" probe </dev/null 2>/dev/null | tr -d '\r' | grep -q '"ok":true'; }; then
+  echo '이 PC에서는 디스크 줄이기를 쓸 수 없어요. Office Windows 도우미를 실행하지 못했어요.' >&2; exit 5
 fi
 state_dir="$HOME/.local/state/wsl-compact"
 probe() {
-  if [ "$host" = exe ]; then
-    "$exe" status --dir "$dest_w" </dev/null | tr -d '\r'
-  elif [ -f "$dest/common.ps1" ] && [ -f "$dest/status.ps1" ]; then
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$dest/status.ps1")" </dev/null | tr -d '\r'
-  elif [ -e "$dest/active.lock" ]; then
-    local lock;lock=$(wslpath -w "$dest/active.lock")
-    powershell.exe -NoProfile -Command "try{\$f=[IO.File]::Open('$lock','Open','ReadWrite','None');\$f.Close();'{\"running\":false}'}catch{'{\"running\":true}'}" </dev/null | tr -d '\r'
-  else printf '%s\n' '{"running":false}'; fi
+  "$exe" status --dir "$dest_w" </dev/null | tr -d '\r'
 }
 running(){ probe | python3 -c 'import json,sys;sys.exit(0 if json.load(sys.stdin)["running"] else 1)'; }
 if [ "$mode" = '--status' ];then probe;exit 0;fi
 if [ "$mode" = '--result' ];then [ -f "$dest/result.json" ] || exit 1;tr -d '\r\n' < "$dest/result.json";echo;exit 0;fi
 if [ "$mode" = '--cancel' ];then
-  if [ "$host" != exe ];then [ -f "$dest/common.ps1" ] || { echo '이전 버전 실행은 Windows 창에서 확인하세요.' >&2;exit 4; };fi
   rid=${WSL_COMPACT_REQUEST_ID:-$(python3 - "$dest/status.json" <<'PY'
 import json,sys
 print(json.load(open(sys.argv[1],encoding='utf-8-sig'))['request_id'])
 PY
 )}
-  if [ "$host" = exe ];then "$exe" status --dir "$dest_w" --cancel "$rid" </dev/null;else
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$dest/status.ps1")" -Cancel -RequestId "$rid" </dev/null;fi
+  "$exe" status --dir "$dest_w" --cancel "$rid" </dev/null
   exit $?
 fi
 # Measurement is read-only and doesn't overwrite scripts used by an active worker.
-if [ "$host" = exe ];then info=$("$exe" measure "$distro" </dev/null | tr -d '\r') || { echo '대상 디스크를 확인하지 못했어요.' >&2;exit 2; }
-else info=$(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$here/office_win_legacy_measure.ps1")" -Distro "$distro" </dev/null | tr -d '\r') || { echo '대상 디스크를 확인하지 못했어요.' >&2;exit 2; };fi
+info=$("$exe" measure "$distro" </dev/null | tr -d '\r') || { echo '대상 디스크를 확인하지 못했어요.' >&2;exit 2; }
 vhdx_w=$(printf '%s' "$info" | python3 -c 'import json,sys;print(json.load(sys.stdin)["path"])')
 vhdx=$(wslpath "$vhdx_w")
 [ -f "$vhdx" ] || { echo '대상 디스크 파일이 없어요.' >&2;exit 2; }
@@ -62,9 +49,6 @@ snapshot=$(probe) || { echo 'Windows 실행 상태를 확인하지 못했어요.
 active=$(printf '%s' "$snapshot" | python3 -c 'import json,sys;v=json.load(sys.stdin).get("running");sys.exit(4) if type(v) is not bool else print(str(v).lower())') || exit 4
 if [ "$active" = true ];then echo '이미 디스크 줄이기 실행창이 열려 있어요.' >&2;exit 3;fi
 mkdir -p "$dest"
-if [ "$host" = ps ];then
-  for n in $legacy_names;do cp "$here/office_win_legacy_$n" "$dest/$n";done
-fi
 ln -sfn "$dest/status.json" "$state_dir/status.json"
 rid=${WSL_COMPACT_REQUEST_ID:-}
 if [ -z "$rid" ];then
@@ -84,16 +68,8 @@ if any(c in data['path']+distro for c in '\r\n"'):raise SystemExit('대상 경�
 with open(path+'.tmp','w',encoding='utf-8') as f:json.dump({'path':data['path'],'distro':distro,'request_id':rid},f,ensure_ascii=False)
 os.replace(path+'.tmp',path)
 PY
-if [ "$host" = exe ];then
-  printf '@echo off\r\n"%s" recover --dir "%s"\r\n' "$exe_w" "$dest_w" > "$dest/recover-wsl.cmd"
-  "$exe" install-recovery --dir "$dest_w" </dev/null >/dev/null
-else
-  cat > "$dest/recover-wsl.cmd" <<'CMD'
-@echo off
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0recover.ps1"
-CMD
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$dest/install-recovery.ps1")" </dev/null >/dev/null
-fi
+printf '@echo off\r\n"%s" recover --dir "%s"\r\n' "$exe_w" "$dest_w" > "$dest/recover-wsl.cmd"
+"$exe" install-recovery --dir "$dest_w" </dev/null >/dev/null
 # Remember the original Linux identity and workspace; the Windows watcher uses a visible console.
 linux_user=$(id -un)
 office_command=$(command -v office || true)
@@ -117,8 +93,7 @@ if available:
 PYRESTORE
 if [ "$mode" = '--install' ];then echo '진행창과 Windows 시작 메뉴의 [Office 디스크 복구]를 설치했어요. WSL은 끄지 않았어요.';exit 0;fi
 if [ "$mode" = '--recover' ];then
-  if [ "$host" = exe ];then cmd.exe /c start '""' "$exe_w" recover --dir "$dest_w" </dev/null;else
-    powershell.exe -NoProfile -Command "Start-Process powershell.exe -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File \"$(wslpath -w "$dest/recover.ps1")\"'" </dev/null;fi
+  cmd.exe /c start '""' "$exe_w" recover --dir "$dest_w" </dev/null
   exit $?
 fi
 python3 - "$dest/status.json" "$rid" "$state_dir/office-launch.json" "${WSL_COMPACT_REQUEST_ID:-}" <<'PY'
@@ -142,9 +117,8 @@ os.replace(path+'.tmp',path)
 PYPRE
 # This helper runs with the logged-in user's normal token and survives WSL shutdown.
 reopen_task="OfficeAfterCompact-$rid"
-reopen_ps1=$(wslpath -w "$dest/reopen-office.ps1")
 reopen_ok=0
-if [ "$host" = exe ];then reopen_cmd="\"$exe_w\" reopen $rid --dir \"$dest_w\"";else reopen_cmd="powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"$reopen_ps1\" -RequestId \"$rid\"";fi
+reopen_cmd="\"$exe_w\" reopen $rid --dir \"$dest_w\""
 if schtasks.exe /create /f /it /rl LIMITED /tn "$reopen_task" /sc once /st 23:59 /tr "$reopen_cmd" >/dev/null && schtasks.exe /run /tn "$reopen_task" >/dev/null;then
   for _ in {1..10};do
     if python3 - "$dest/reopen-status.json" "$rid" <<'PYREOPEN'
@@ -164,10 +138,9 @@ import json,sys,time
 with open(sys.argv[1],'w',encoding='utf-8') as f:json.dump({'request_id':sys.argv[2],'status':'unavailable','updated_at':time.time(),'message':'Office 자동 복귀를 준비하지 못했어요. 끝나면 WSL에서 office를 실행하세요.'},f,ensure_ascii=False)
 PYREOPENFAIL
 fi
-ps1=$(wslpath -w "$dest/run.ps1")
 task="WslCompact-$rid"
 # /IT makes the permission prompt and independent progress window visible in the logged-in desktop.
-if [ "$host" = exe ];then run_cmd="\"$exe_w\" launch --dir \"$dest_w\"";else run_cmd="powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"$ps1\"";fi
+run_cmd="\"$exe_w\" launch --dir \"$dest_w\""
 if ! schtasks.exe /create /f /it /tn "$task" /sc once /st 23:59 /tr "$run_cmd" >/dev/null || ! schtasks.exe /run /tn "$task" >/dev/null;then
   schtasks.exe /delete /tn "$task" /f >/dev/null 2>&1 || true
   python3 - "$dest/status.json" "$rid" <<'PY'
@@ -189,10 +162,10 @@ path,rid=sys.argv[1:]
 try:d=json.load(open(path,encoding='utf-8-sig'))
 except (OSError,ValueError):d={}
 if d.get('request_id')==rid and d.get('status') in ('failed','cancelled','completed'):raise SystemExit(0)
-d={'schema_version':1,'request_id':rid,'status':'uncertain','updated_at':time.time(),'message':'실행창을 확인하지 못했어요. Windows 알림과 관리자 권한 창을 확인하세요.','can_cancel':False}
+d={'schema_version':1,'request_id':rid,'status':'uncertain','updated_at':time.time(),'message':'실행창을 확인하지 못했어요. Windows 작업 표시줄을 확인하세요.','can_cancel':False}
 with open(path+'.tmp','w',encoding='utf-8') as f:json.dump(d,f,ensure_ascii=False)
 os.replace(path+'.tmp',path)
 PY
   echo '실행창 상태를 확인하세요. 상태 확인 전에는 다시 실행하지 마세요.';exit 4
 fi
-echo 'Windows에서 관리자 권한을 먼저 확인해요. 승인 후 독립 진행창에서 남은 시간과 진행률을 보여줘요.'
+echo 'Windows 독립 진행창에서 남은 시간과 진행률을 보여줘요.'

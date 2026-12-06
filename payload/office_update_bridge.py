@@ -466,7 +466,6 @@ def open_browser(url):
     """WSL은 윈도우 기본 브라우저, 맥은 open, 그 밖에는 xdg-open·webbrowser 순서로 열어요."""
     candidates = []
     if os.environ.get("WSL_DISTRO_NAME") or Path("/proc/sys/fs/binfmt_misc/WSLInterop").exists():
-        candidates.append(["powershell.exe", "-NoProfile", "-Command", "Start-Process '%s'" % url])
         candidates.append(["cmd.exe", "/c", "start", "", url])
     if sys.platform == "darwin":
         candidates.append(["open", url])

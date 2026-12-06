@@ -2,7 +2,7 @@
 # Windows 도우미(office-win.exe)를 이 PC의 .NET Framework 내장 컴파일러(csc.exe)로 빌드해요.
 # 사용: bash office_win_build.sh <Office 앱 폴더>     (WSL에서만 의미가 있어요)
 # 마지막 줄에 JSON 한 줄: {"ok":true|false,"status":"built|current|busy|failed|unsupported","reason":"..."}
-# 실패해도 설치는 계속돼요. 도우미가 없으면 PowerShell 경로를 써요.
+# 실패해도 설치는 계속돼요. 도우미를 준비하지 못하면 Windows 기능을 사용할 수 없어요.
 set -uo pipefail
 app=${1:-}
 exe_path=

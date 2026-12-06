@@ -186,11 +186,11 @@ class Desktop(unittest.TestCase):
     def test_features_hide_unsupported(self):
         with patch.object(o, "mac_browser_app", lambda: None), patch.object(o.Path, "home", lambda: Path(TMP.name)):
             self.assertEqual(o.platform_features(), {"mac": True, "storage": False, "resources": False,
-                                                     "app_window": False, "claude_limits": False, "powershell": None, "windows_helper": None, "taskbar_attention": False})
+                                                     "app_window": False, "claude_limits": False, "windows_helper": None, "taskbar_attention": False})
         with patch.object(o, "mac_browser_app", lambda: Path("/Applications/Google Chrome.app")):
             self.assertTrue(o.platform_features()["app_window"])
         self.assertIsNone(o.resource_view())
-        with patch.object(o, "IS_MAC", False), patch.object(o, "mac_browser_app", lambda: None), patch.object(o, "powershell_available", lambda: True):
+        with patch.object(o, "IS_MAC", False), patch.object(o, "mac_browser_app", lambda: None), patch.object(o, "windows_helper_available", lambda: True):
             features = o.platform_features()
             self.assertEqual((features["storage"], features["resources"], features["app_window"], features["claude_limits"]),
                              (bool(os.environ.get("WSL_DISTRO_NAME")) and o.STORAGE_COMPACT_SCRIPT.is_file(), True, True, True))

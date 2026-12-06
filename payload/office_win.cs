@@ -389,7 +389,7 @@ public static class OfficeWin {
         return 0;
     }
 
-    // ---------- launch (관리자 승인 → 진행창) ----------
+    // ---------- launch (진행창) ----------
     public static string TempRoot() { return Path.GetFullPath(Path.GetTempPath()); }
     static int Launch() {
         HideConsole();
@@ -416,16 +416,17 @@ public static class OfficeWin {
             if (IsLocked(dataDir, "active.lock")) return 3;
             var lease = Obj("request_id", rid, "expires_at", Now() + 600, "revoked", false);
             WriteAtomic(dataDir, "launch-request.json", Json(lease));
-            WriteStatus(dataDir, rid, "awaiting_admin", "관리자 권한을 확인하고 있어요. 승인 전에는 WSL을 끄지 않아요.",
+            WriteStatus(dataDir, rid, "awaiting_admin", "실행창을 여는 중이에요. 창이 열리기 전에는 WSL을 끄지 않아요.",
                 Obj("phase", "permission", "can_cancel", false, "wsl_ready", true, "recovery_required", false));
             var psi = new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName,
                 "worker --dir " + Quote(dataDir) + " --vhdx " + Quote(vhdx) + " --distro " + Quote(distro) + " --request-id " + Quote(rid));
             psi.UseShellExecute = true; psi.WindowStyle = ProcessWindowStyle.Normal;
             if (testMode != "none") {
-                // 시험: 임시 폴더에서만 쓸 수 있고, 관리자 승인 창 없이 시험용 진행창을 띄워요.
+                // 시험: 임시 폴더에서만 쓸 수 있고, 시험용 진행창을 띄워요.
                 if (!Path.GetFullPath(dataDir).StartsWith(TempRoot(), StringComparison.OrdinalIgnoreCase)) throw new Exception("시험은 Windows 임시 폴더에서만 실행해요.");
                 psi.Arguments += " --test-mode " + testMode + " --test-seconds " + testSeconds;
-            } else if (!IsAdmin()) psi.Verb = "runas";
+            }
+            // 디스크 파일은 사용자 계정 권한으로 줄일 수 있어요. 원격 접속에서 막히는 관리자 승인 창은 띄우지 않아요.
             Process worker = Process.Start(psi);
             // 진행창이 잠금을 쥘 때까지 기다려요. 프로세스가 떴다는 것만으로는 부족해요.
             for (int i = 0; i < 240; i++) {
@@ -443,7 +444,7 @@ public static class OfficeWin {
         } catch (Exception e) {
             var w32 = e as Win32Exception;
             bool cancelled = w32 != null && w32.NativeErrorCode == 1223;
-            try { WriteStatus(dataDir, rid, cancelled ? "cancelled" : "failed", "관리자 실행창을 시작하지 못했어요. WSL은 끄지 않았어요. " + OneLine(e.Message),
+            try { WriteStatus(dataDir, rid, cancelled ? "cancelled" : "failed", "실행창을 시작하지 못했어요. WSL은 끄지 않았어요. " + OneLine(e.Message),
                 Obj("phase", "permission", "can_cancel", false, "wsl_ready", true, "recovery_required", false)); } catch (Exception) { }
             return 4;
         } finally { if (launchLock != null) launchLock.Dispose(); }
@@ -888,7 +889,6 @@ public static class Worker {
         try {
             if (string.IsNullOrEmpty(vhdx) || string.IsNullOrEmpty(distro)) throw new Exception("대상 디스크와 배포판 정보를 확인하지 못했어요.");
             if (testing && !Path.GetFullPath(dir).StartsWith(OfficeWin.TempRoot(), StringComparison.OrdinalIgnoreCase)) throw new Exception("시험은 Windows 임시 폴더에서만 실행해요.");
-            if (!testing && !OfficeWin.IsAdmin()) throw new Exception("관리자 권한이 필요해요. WSL은 끄지 않았어요.");
             if (!testing && !LeaseValid()) throw new Exception("유효한 시작 요청이 없어요. WSL은 끄지 않았어요.");
             try { lockStream = new FileStream(Path.Combine(dir, "active.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
             catch (IOException) { return 3; }
@@ -955,7 +955,7 @@ public static class Worker {
         timer.Tick += delegate { Tick(); };
         form.Shown += delegate {
             // 실행기가 잠금을 놓기 전에 상태를 먼저 알려요. 진행은 이 창에서만 보여줘요.
-            Publish("countdown", "관리자 권한을 확인했어요. Windows 진행창에서 남은 시간을 확인하세요.",
+            Publish("countdown", "Windows 진행창에서 남은 시간을 확인하세요.",
                 OfficeWin.Obj("shutdown_at", new DateTimeOffset(shutdownAt).ToUnixTimeSeconds()));
             form.Activate(); timer.Start();
         };
@@ -973,7 +973,7 @@ public static class Worker {
                 if (cancelRequested) { Finish("cancelled", "WSL을 끄기 전에 취소했어요."); return; }
                 int left = Math.Max(0, (int)Math.Ceiling((shutdownAt - DateTime.Now).TotalSeconds));
                 heading.Text = left + "초 뒤에 WSL을 꺼요."; progressLabel.Text = "시작 대기 중";
-                detail.Text = "관리자 권한을 확인했어요. Office를 포함한 WSL 작업이 모두 멈춰요.";
+                detail.Text = "Office를 포함한 WSL 작업이 모두 멈춰요.";
                 hint.Text = "지금 중단하면 WSL은 켜진 상태로 유지돼요.";
                 bar.Value = countdown == 0 ? 100 : Math.Min(100, (int)(100.0 * (countdown - left) / countdown));
                 Publish("countdown", left + "초 뒤에 WSL을 꺼요. 중단하려면 [중단하기]를 누르세요.",

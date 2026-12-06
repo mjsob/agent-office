@@ -404,7 +404,7 @@ details.turn pre { white-space: pre-wrap; font: inherit; font-size: 13px; color:
 #storagePreferenceStatus { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
 #storageSettingsAction:empty, #storageSettingsChecked:empty { display: none; }
 #storageSettingsAction:not(:empty) { border-left: 2px solid var(--settings-accent); padding-left: 10px; font-size: 12px; }
-#powershellNotice { color: var(--muted); font-size: 12px; margin: 0 0 12px; }
+#windowsHelperNotice { color: var(--muted); font-size: 12px; margin: 0 0 12px; }
 #resbox { color: var(--text); margin-top: 10px; padding: 12px; }
 #resbox h3 { margin-bottom: 4px; }
 #resbox .resource-scope, #resbox .resource-hint, #resbox .resource-now { color: var(--muted); font-size: 11px; margin: 6px 0; line-height: 1.6; }
@@ -751,7 +751,7 @@ textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
   <button id="quit" class="ghost"><svg class="i sm"><use href="#i-power"/></svg><span class="lbl">Office 끄기</span></button>
   <aside id="storageNotice" class="storage-notice" role="status" aria-live="polite" hidden>
     <div class="storage-line"><svg class="i sm" aria-hidden="true"><use href="#i-alert"/></svg><div class="storage-text"><strong id="storageTitle" tabindex="-1"></strong><span id="storageMetrics" class="storage-metrics"></span>
-    <details id="storageDetails"><summary>줄이기 전에 확인하세요</summary><p>회수 추정량은 이전에 줄인 결과나 디스크 관리 공간을 반영해 계산해요. 실제 확보량은 실행한 뒤 확인할 수 있어요.</p><p>진행 중인 작업이 없을 때 실행하세요. Office와 점검 서버를 포함한 WSL 작업이 모두 멈춰요. 끝나면 Office가 새 콘솔에서 다시 열려요. 안 열리면 WSL 터미널에서 office를 실행하세요.</p><p>[디스크 줄이기]를 누르고 안내를 확인하세요. Windows 창이 열리고 관리자 권한 창이 떠요. [예]를 누르면 1분 뒤 WSL이 꺼지고 디스크를 줄여요. [중단하기]를 누르면 취소가 끝날 때까지 기다려요.</p></details></div></div>
+    <details id="storageDetails"><summary>줄이기 전에 확인하세요</summary><p>회수 추정량은 이전에 줄인 결과나 디스크 관리 공간을 반영해 계산해요. 실제 확보량은 실행한 뒤 확인할 수 있어요.</p><p>진행 중인 작업이 없을 때 실행하세요. Office와 점검 서버를 포함한 WSL 작업이 모두 멈춰요. 끝나면 Office가 새 콘솔에서 다시 열려요. 안 열리면 WSL 터미널에서 office를 실행하세요.</p><p>[디스크 줄이기]를 누르고 안내를 확인하세요. Windows 창이 열리고 1분 뒤 WSL이 꺼지고 디스크를 줄여요. [중단하기]를 누르면 취소가 끝날 때까지 기다려요.</p></details></div></div>
     <div class="storage-actions">
       <button id="storageRun" class="storage-run" onclick="startStorageCompact()" hidden><svg class="i sm" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h16v16H4zM4 14h16M8 17h.01M12 7v4m-2-2 2 2 2-2"/></svg><span id="storageRunLabel">디스크 줄이기</span></button>
       <button id="storageCancel" class="storage-cancel" onclick="cancelStorageCompact()" hidden>취소</button>
@@ -773,7 +773,7 @@ textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
   <div class="set-row" id="attentionRow" hidden><span>작업 표시줄 알림</span><button id="attention" class="ghost" onclick="cycleAttention()"></button></div>
   <div class="set-row" id="appWindowRow" hidden><span>창 모양</span><button id="appWindow" class="ghost" onclick="openAppWindow()">앱 창으로 열기</button></div>
   </div>
-  <p id="powershellNotice" hidden>PowerShell을 쓸 수 없어 작업 표시줄 아이콘과 창 앞으로 가져오기가 적용되지 않아요.</p>
+  <p id="windowsHelperNotice" hidden>Windows 도우미를 실행할 수 없어 작업 표시줄 아이콘과 창 앞으로 가져오기를 사용할 수 없어요.</p>
   <div id="storageSettingsGroup" hidden>
   <div class="storage-settings" aria-labelledby="storageSettingsTitle">
     <h3 id="storageSettingsTitle"><span class="settings-section-icon" aria-hidden="true"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 14h18M7 16.5h.01M10 16.5h.01"/></svg></span>디스크 공간</h3>
@@ -784,7 +784,7 @@ textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
       <button id="storageManualRun" onclick="startStorageCompact(true)" disabled>디스크 줄이기</button>
     </div>
     <p id="storageSettingsAction" role="status" aria-live="polite"></p>
-    <details><summary>실행 전에 확인하세요</summary><p>파일은 지우지 않아요. 예상보다 적게 확보될 수 있어요.</p><p>작업을 먼저 저장하세요. 실행하면 Office를 포함한 WSL 작업이 모두 멈춰요.</p><p>Windows에서 관리자 권한을 허용하면 1분 뒤 시작해요. 끝나면 Office가 새 콘솔에서 다시 열려요. 안 열리면 WSL 터미널에서 office를 실행하세요.</p></details>
+    <details><summary>실행 전에 확인하세요</summary><p>파일은 지우지 않아요. 예상보다 적게 확보될 수 있어요.</p><p>작업을 먼저 저장하세요. 실행하면 Office를 포함한 WSL 작업이 모두 멈춰요.</p><p>Windows 창이 열리면 1분 뒤 시작해요. 끝나면 Office가 새 콘솔에서 다시 열려요. 안 열리면 WSL 터미널에서 office를 실행하세요.</p></details>
     <div class="settings-notice">
   <div class="set-row"><span>디스크 알림</span><button id="storageRestore" class="ghost" onclick="setStorageNoticePreference('show')">다시 열기</button></div>
   <p id="storagePreferenceStatus">알림 설정을 불러오고 있어요.</p>
@@ -1799,7 +1799,7 @@ function applyPlatform(features) {
   platformFeatures = features;
   $("#appWindowRow").hidden = !window.toolbar?.visible || features.app_window === false;
   $("#storageSettingsGroup").hidden = features.storage === false;
-  $("#powershellNotice").hidden = features.mac === true || features.powershell !== false || features.windows_helper === true;
+  $("#windowsHelperNotice").hidden = features.mac === true || features.windows_helper !== false;
   if (features.mac === true) $("#storageNotice").hidden = true;
   renderAttention(); applyAttention();
 }
@@ -2759,7 +2759,7 @@ async function closeStorageResult() {
 async function startStorageCompact(manual = false) {
   if (storageStarting || !lastStorageAction?.can_start) return;
   if (manual && !storageManualReady(lastStorageNotice, lastStorageAction)) return;
-  if (!confirm("디스크를 줄일까요?\n\n먼저 관리자 권한 창에서 [예]를 눌러야 해요. 그 뒤 1분이 지나면 WSL이 꺼져요(Windows 창의 [바로 실행]으로 건너뛸 수 있어요). Office·점검 서버·다른 WSL 작업도 모두 멈춰요. 진행 중인 작업을 먼저 저장하세요.\n\n멈추려면 Windows 창의 [중단하기]를 누르세요. 끝나면 Office가 새 콘솔에서 다시 열려요. 안 열리면 WSL 터미널에서 office를 실행하세요.")) return;
+  if (!confirm("디스크를 줄일까요?\n\nWindows 창이 열리고 1분이 지나면 WSL이 꺼져요(Windows 창의 [바로 실행]으로 건너뛸 수 있어요). Office·점검 서버·다른 WSL 작업도 모두 멈춰요. 진행 중인 작업을 먼저 저장하세요.\n\n멈추려면 Windows 창의 [중단하기]를 누르세요. 끝나면 Office가 새 콘솔에서 다시 열려요. 안 열리면 WSL 터미널에서 office를 실행하세요.")) return;
   storageStarting = true;
   renderStorageNotice(lastStorageNotice, lastStorageAction);
   try {
@@ -2793,7 +2793,7 @@ function storageActionMessage(action) {
   const messages = {
     preparing: "Windows 실행 창을 준비하고 있어요.",
     launched: "Windows 실행 창을 확인하세요. 곧 시작해요.",
-    awaiting_admin: "관리자 권한 확인을 기다려요. 작업 표시줄에 깜빡이는 창이 있으면 눌러서 [예]를 선택하세요." + elapsed,
+    awaiting_admin: "Windows 실행창을 여는 중이에요." + elapsed,
     countdown: "곧 WSL이 꺼져요. 멈추려면 Windows 실행 창에서 [중단하기]를 누르세요.",
     stopping: "WSL을 끄고 있어요." + elapsed,
     running: action.phase === "finalizing" || action.percent >= 100

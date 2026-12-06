@@ -45,14 +45,10 @@ class WindowsHelper(unittest.TestCase):
   m=self.run_exe('measure','__no_such_distro__');self.assertNotEqual(m.returncode,0);self.assertIn('배포판',m.stderr)
   d=self.work('status');s=json.loads(self.run_exe('status','--dir',self.win(d)).stdout);self.assertEqual(s,{'running':False})
   bad=self.run_exe('status','--dir',self.win(d),'--cancel','x');self.assertNotEqual(bad.returncode,0)
- def test_measure_matches_powershell_when_available(self):
+ def test_measure(self):
   distro=os.environ['WSL_DISTRO_NAME'];r=self.run_exe('measure',distro)
   if r.returncode:self.skipTest('이 배포판은 WSL 2가 아니거나 등록 정보를 못 읽었어요')
   d=json.loads(r.stdout);self.assertTrue(d['path'].lower().endswith('.vhdx'));self.assertGreater(d['logical_bytes'],0);self.assertGreaterEqual(d['logical_bytes'],d['allocated_bytes']);self.assertEqual(d['distro'],distro)
-  if shutil.which('powershell.exe'):
-   ps=cmd('powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File',self.win(PAYLOAD/'office_win_legacy_measure.ps1'),'-Distro',distro)
-   if ps.returncode==0:
-    q=json.loads(ps.stdout);self.assertEqual((q['path'],q['logical_bytes'],q['allocated_bytes']),(d['path'],d['logical_bytes'],d['allocated_bytes']))
  def worker(self,mode,rid,seconds=1,after=None):
   d=self.work('w-'+rid);w=self.win(d)
   proc=subprocess.Popen([self.exe,'worker','--dir',w,'--vhdx','C:\\x.vhdx','--distro','Ubuntu','--request-id',rid,'--test-mode',mode,'--test-seconds',str(seconds)],cwd='/mnt/c',stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -74,20 +70,6 @@ class WindowsHelper(unittest.TestCase):
   d,res=self.worker('unchanged','unchanged')
   self.assertEqual(res['status'],'completed');self.assertTrue(res['measurement_pending'])
   self.assertIsNone(res['reclaimed_gb']);self.assertNotIn('0GB',res['message'])
- def test_legacy_measurement_delayed_unchanged_and_failure(self):
-  if not shutil.which('powershell.exe'):self.skipTest('PowerShell이 없어요')
-  probe=cmd('powershell.exe','-NoProfile','-NonInteractive','-Command','$ExecutionContext.SessionState.LanguageMode')
-  if probe.returncode or 'FullLanguage' not in probe.stdout:self.skipTest('PowerShell 전체 언어 모드가 아니에요')
-  for mode in ('delayed','unchanged','failure'):
-   d=self.work('legacy-'+mode)
-   for name in ('compact.ps1','common.ps1','CompactOperation.cs','OfficeConsole.cs'):
-    shutil.copy2(PAYLOAD/('office_win_legacy_'+name),d/name)
-   r=cmd('powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File',self.win(d/'compact.ps1'),'-Vhdx','C:\\test.vhdx','-Distro','test','-RequestId','legacy-'+mode,'-TestMode',mode,'-TestSeconds','0',timeout=45)
-   self.assertEqual(r.returncode,0,r.stderr)
-   value=json.loads((d/'result.json').read_text('utf-8-sig'))
-   if mode=='delayed':self.assertEqual(value['reclaimed_gb'],2);self.assertGreaterEqual(value['measurement_attempts'],3)
-   elif mode=='unchanged':self.assertTrue(value['measurement_pending']);self.assertIsNone(value['reclaimed_gb'])
-   else:self.assertEqual(value['status'],'failed');self.assertEqual(value['reclaimed_gb'],0)
  def test_readiness_probe_waits_for_locked_and_mapped_disk(self):
   disk=self.work('readiness')/'sample.vhdx'
   self.assertEqual(self.run_exe('selftest-make-vhdx',self.win(disk)).returncode,0)
@@ -163,31 +145,17 @@ class Wrapper(unittest.TestCase):
   src=(PAYLOAD/'office_storage_run.sh').read_text()
   subprocess.run(['bash','-n',str(PAYLOAD/'office_storage_run.sh')],check=True);subprocess.run(['bash','-n',str(PAYLOAD/'office_win_build.sh')],check=True)
   self.assertNotIn('/projects/wsl-compact',src);self.assertNotIn('/resource-watch',src)
-  for name in re.findall(r'office_win_legacy_\$n|office_win_legacy_(\w[\w.-]*)',src):pass
-  for n in 'CompactOperation.cs OfficeConsole.cs common.ps1 compact.ps1 install-recovery.ps1 measure.ps1 recover.ps1 reopen-office.ps1 run.ps1 status.ps1'.split():
-   self.assertTrue((PAYLOAD/('office_win_legacy_'+n)).is_file(),n)
- @unittest.skipUnless(WSL,'WSL에서만 돌려요')
- def test_powershell_host_requires_full_language_mode(self):
-  self.assertIn('LanguageMode',(PAYLOAD/'office_storage_run.sh').read_text())
+  self.assertNotIn('powershell',src.lower())
+  self.assertNotIn('office_win_legacy_',src)
  def test_status_writes_are_atomic_replace(self):
   src=(PAYLOAD/'office_win.cs').read_text();self.assertIn('File.Replace(temp, target, null)',src);self.assertNotIn('File.Delete(target)',src)
   self.assertIn('phase_elapsed_seconds',src);self.assertIn('phase_seconds',src)
- @unittest.skipUnless(WSL,'WSL에서만 돌려요')
- def test_neither_host_gives_clear_exit_5(self):
+ def test_missing_helper_fails_without_fallback(self):
   with tempfile.TemporaryDirectory() as t:
-   fake=Path(t)/'powershell.exe';fake.write_text('#!/bin/sh\necho blocked >&2\nexit 1\n');fake.chmod(0o755)
-   env={**os.environ,'PATH':t+':'+os.environ['PATH'],'OFFICE_WIN_HOST':'ps'}
-   r=subprocess.run(['bash',str(PAYLOAD/'office_storage_run.sh'),'--dry-run'],capture_output=True,text=True,env=env,cwd='/tmp',stdin=subprocess.DEVNULL)
-   self.assertEqual(r.returncode,5);self.assertIn('쓸 수 없어요',r.stderr)
-   r=subprocess.run(['bash',str(PAYLOAD/'office_storage_run.sh'),'--bogus'],capture_output=True,text=True,env=env,cwd='/tmp');self.assertEqual(r.returncode,64)
- @unittest.skipUnless(WSL,'WSL에서만 돌려요')
- def test_dry_run_uses_helper_then_falls_back_to_powershell(self):
-  local=subprocess.run(['cmd.exe','/c','echo %LOCALAPPDATA%'],capture_output=True,text=True,cwd='/mnt/c').stdout.strip()
-  if not (Path(subprocess.run(['wslpath',local],capture_output=True,text=True).stdout.strip())/'Office'/'office-win.exe').exists():self.skipTest('이 PC에 도우미가 아직 설치되지 않았어요')
-  outs={}
-  for host in ('exe','ps'):
-   r=subprocess.run(['bash',str(PAYLOAD/'office_storage_run.sh'),'--dry-run'],capture_output=True,text=True,env={**os.environ,'OFFICE_WIN_HOST':host},cwd='/tmp',stdin=subprocess.DEVNULL)
-   if r.returncode:self.skipTest('%s 경로를 이 PC에서 쓸 수 없어요: %s'%(host,r.stderr.strip()))
-   outs[host]=json.loads(r.stdout)
-  for k in ('path','logical_bytes','allocated_bytes','distro','running'):self.assertEqual(outs['exe'][k],outs['ps'][k])
+   root=Path(t); marker=root/'called'
+   for name,body in {'cmd.exe': 'echo '+str(root), 'wslpath': 'echo "$1"', 'powershell.exe': 'touch '+str(marker)}.items():
+    fake=root/name;fake.write_text('#!/bin/sh\n'+body+'\n');fake.chmod(0o755)
+   env={**os.environ,'PATH':t+':'+os.environ['PATH'],'WSL_DISTRO_NAME':'test'}
+   r=subprocess.run(['bash',str(PAYLOAD/'office_storage_run.sh'),'--dry-run'],capture_output=True,text=True,env=env,cwd=t,stdin=subprocess.DEVNULL)
+   self.assertEqual(r.returncode,5);self.assertIn('쓸 수 없어요',r.stderr);self.assertFalse(marker.exists())
 if __name__=='__main__':unittest.main()

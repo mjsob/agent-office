@@ -28,7 +28,7 @@ def state(features, file_manager, extra):
 
 with sync_playwright() as p:
     browser = p.chromium.launch()
-    for name, features, manager, extra in (("mac", MAC, "Finder", {"resources": None}), ("wsl", WSL, "탐색기", {"resources": RES, **STORAGE}), ("wsl-limited", {**WSL, "storage": False, "powershell": False}, "탐색기", {"resources": RES, **STORAGE})):
+    for name, features, manager, extra in (("mac", MAC, "Finder", {"resources": None}), ("wsl", WSL, "탐색기", {"resources": RES, **STORAGE}), ("wsl-limited", {**WSL, "storage": False, "windows_helper": False}, "탐색기", {"resources": RES, **STORAGE})):
         context = browser.new_context(viewport={"width": 1500, "height": 920})
         errors = []
         reply = state(features, manager, extra)
@@ -59,7 +59,7 @@ with sync_playwright() as p:
         mac = name == "mac"
         assert visible("#settings") and visible("#theme")
         limited = name == "wsl-limited"
-        assert visible("#powershellNotice") is limited, name
+        assert visible("#windowsHelperNotice") is limited, name
         assert visible("#storageManualRun") == (not mac and not limited), name
         assert visible("#storageRestore") == (not mac and not limited), name
         assert visible("#resbox") is not mac, name

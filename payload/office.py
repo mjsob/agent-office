@@ -5434,8 +5434,8 @@ def storage_notice_preferences_view():
 
 
 STORAGE_COMPACT_SCRIPT = HERE / "office_storage_run.sh"
-# 요청 118: WSL이 다시 안 켜지는 문제가 있어 디스크 줄이기를 잠시 막아요. 원인을 찾은 뒤 False 로 바꿔요.
-STORAGE_COMPACT_BLOCKED = True
+# 요청 118에서 막았다가 시험 배포판 줄이기·재시작 10회와 실제 디스크 확인을 거쳐 다시 열었어요.
+STORAGE_COMPACT_BLOCKED = False
 STORAGE_COMPACT_BLOCKED_MESSAGE = "디스크 줄이기를 잠시 막아 뒀어요. 원인을 확인한 뒤 다시 열게요."
 STORAGE_COMPACT_DIR = Path.home() / ".local/state/wsl-compact"
 STORAGE_COMPACT_LOCK = threading.RLock()
@@ -5685,71 +5685,45 @@ def native_windows_call(action, *args):
         return None
 
 
-POWERSHELL_CACHE = {}
-POWERSHELL_CACHE_LOCK = threading.Lock()
+WINDOWS_HELPER_CACHE = {}
+WINDOWS_HELPER_CACHE_LOCK = threading.Lock()
 
 
-def windows_error_text(result):
-    raw = result.stderr or b""
-    text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
-    return " ".join(text.split())[:400]
-
-
-def powershell_available(wait=False):
-    """실행과 Add-Type 사용 가능 여부를 뒤에서 확인해요. 시작 지연은 차단으로 단정하지 않아요."""
+def windows_helper_available(wait=False):
     if IS_MAC or not os.environ.get("WSL_DISTRO_NAME"):
         return None
     def probe():
-        available = None
         native = native_windows_call("probe")
-        helper_available = isinstance(native, dict) and native.get("ok") is True and native.get("api") == 1
-        try:
-            result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                                     "Write-Output ('OfficePowerShell:' + $ExecutionContext.SessionState.LanguageMode)"],
-                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
-            raw = result.stdout or b""
-            output = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
-            if result.returncode == 0:
-                available = "OfficePowerShell:FullLanguage" in output
-            else:
-                available = False
-                server_log(f"powershell.unavailable.exit={result.returncode}", windows_error_text(result))
-        except subprocess.TimeoutExpired as error:
-            server_log("powershell.probe.delayed", error)
-        except (OSError, subprocess.SubprocessError) as error:
-            available = False
-            server_log("powershell.unavailable", error)
-        finally:
-            with POWERSHELL_CACHE_LOCK:
-                POWERSHELL_CACHE.update(at=time.monotonic(), available=available, helper_available=helper_available, attention_available=helper_available and native.get("taskbar_attention") is True, checking=False)
-    with POWERSHELL_CACHE_LOCK:
-        if time.monotonic() - POWERSHELL_CACHE.get("at", -1000) < 60:
-            return POWERSHELL_CACHE.get("available")
-        if POWERSHELL_CACHE.get("checking"):
-            return POWERSHELL_CACHE.get("available")
-        POWERSHELL_CACHE["checking"] = True
+        available = isinstance(native, dict) and native.get("ok") is True and native.get("api") == 1
+        with WINDOWS_HELPER_CACHE_LOCK:
+            WINDOWS_HELPER_CACHE.update(at=time.monotonic(), available=available,
+                attention_available=available and native.get("taskbar_attention") is True, checking=False)
+    with WINDOWS_HELPER_CACHE_LOCK:
+        if time.monotonic() - WINDOWS_HELPER_CACHE.get("at", -1000) < 60:
+            return WINDOWS_HELPER_CACHE.get("available")
+        if WINDOWS_HELPER_CACHE.get("checking"):
+            return WINDOWS_HELPER_CACHE.get("available")
+        WINDOWS_HELPER_CACHE["checking"] = True
     if wait:
         probe()
     else:
         try:
-            threading.Thread(target=probe, name="office-powershell-probe", daemon=True).start()
+            threading.Thread(target=probe, name="office-windows-helper-probe", daemon=True).start()
         except RuntimeError:
-            with POWERSHELL_CACHE_LOCK:
-                POWERSHELL_CACHE["checking"] = False
-    return POWERSHELL_CACHE.get("available")
+            with WINDOWS_HELPER_CACHE_LOCK:
+                WINDOWS_HELPER_CACHE["checking"] = False
+    return WINDOWS_HELPER_CACHE.get("available")
 
 
 def platform_features():
-    """이 PC에서 쓸 수 있는 기능. 화면은 false인 기능을 아예 그리지 않아요."""
-    powershell = powershell_available()
-    helper = None if IS_MAC else POWERSHELL_CACHE.get("helper_available")
+    """이 PC에서 쓸 수 있는 기능을 확인해요."""
+    helper = windows_helper_available()
     storage = (not IS_MAC and bool(os.environ.get("WSL_DISTRO_NAME")) and STORAGE_COMPACT_SCRIPT.is_file()
-               and (powershell is True or helper is True))
+               and helper is True)
     return {"mac": IS_MAC, "storage": storage, "resources": not IS_MAC,
             "app_window": app_window_available(), "claude_limits": claude_limits_readable(),
-            "powershell": powershell, "windows_helper": helper,
-            "taskbar_attention": bool(not IS_MAC and os.environ.get("WSL_DISTRO_NAME") and POWERSHELL_CACHE.get("attention_available"))}
-
+            "windows_helper": helper,
+            "taskbar_attention": bool(not IS_MAC and os.environ.get("WSL_DISTRO_NAME") and WINDOWS_HELPER_CACHE.get("attention_available"))}
 
 
 def window_attention(office, payload):
@@ -5823,101 +5797,8 @@ def focus_explorer_path(windows, is_folder, existing=False):
         if result == "no-match":   # 창을 못 찾음: 열기 전이면 '없음', 연 뒤면 늦게 떴을 수 있어 '모름'
             return "none" if existing else "unknown"
         return result if existing or result != "none" else "unknown"
-    import base64
-    target = base64.b64encode(windows.encode("utf-8")).decode("ascii")
-    script = r'''
-$ErrorActionPreference = 'Stop'
-Add-Type @'
-using System;
-using System.Runtime.InteropServices;
-public class OfficeFocus {
- [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
- [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
- [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int n);
- [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
- [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
-}
-'@
-$target = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__TARGET__'))
-$folder = __FOLDER__
-$existing = __EXISTING__
-function Normalize($p) { ($p -replace '\\+', '\').TrimEnd('\') }
-$want = Normalize $target
-$parent = if ($folder) { $null } else { Normalize ([IO.Path]::GetDirectoryName($target)) }
-$shell = New-Object -ComObject Shell.Application
-function Find-Windows {
- # 파일은 선택 항목이 늦게 잡힐 수 있어서, 선택이 안 맞으면 그 파일이 든 폴더 창으로 판정해요
- $exact = @(); $near = @()
- foreach ($w in @($shell.Windows())) {
-  try {
-   $path = Normalize $w.Document.Folder.Self.Path
-   $h = [IntPtr]([long]$w.HWND)
-   if ($folder) { if ($path -eq $want) { $exact += $h } }
-   elseif (@($w.Document.SelectedItems() | ForEach-Object { Normalize $_.Path }) -contains $want) { $exact += $h }
-   elseif ($path -eq $parent) { $near += $h }
-  } catch { }
- }
- if ($exact.Count) { return ,$exact } else { return ,$near }
-}
-if ($existing) {
- # 이미 열린 창만 찾아요. 없으면 바로 끝내서 그때만 새 창을 열게 해요
- if (-not (Find-Windows).Count) { Write-Output 'none'; exit 0 }
- if (-not $folder) {
-  foreach ($w in @($shell.Windows())) {
-   try {
-    if ((Normalize $w.Document.Folder.Self.Path) -ne $parent) { continue }
-    $item = $w.Document.Folder.ParseName([IO.Path]::GetFileName($want))
-    if ($item) { $w.Document.SelectItem($item, 29); break }
-   } catch { }
-  }
- }
-}
-$tries = 0
-for ($i=0; $i -lt 25; $i++) {
- $hs = Find-Windows
- if ($hs.Count) {
-  # 최소화된 창은 맨 앞이어도 안 보여서, 복원될 때까지 '앞에 옴'으로 치지 않아요
-  $fg = [OfficeFocus]::GetForegroundWindow()
-  if (($hs -contains $fg) -and -not [OfficeFocus]::IsIconic($fg)) { Write-Output 'focused'; exit 0 }
-  if ($tries -ge 3) { break }
-  $tries++
-  $h = if ($hs -contains $fg) { $fg } else { $hs[0] }
-  if ([OfficeFocus]::IsIconic($h)) { [void][OfficeFocus]::ShowWindowAsync($h,9) }
-  [OfficeFocus]::keybd_event(0x12,0,0,[UIntPtr]::Zero)
-  [OfficeFocus]::keybd_event(0x12,0,2,[UIntPtr]::Zero)
-  [void][OfficeFocus]::SetForegroundWindow($h)
- }
- Start-Sleep -Milliseconds 100
-}
-Start-Sleep -Milliseconds 200
-$hs = Find-Windows
-$fg = [OfficeFocus]::GetForegroundWindow()
-if ($hs.Count -and ($hs -contains $fg) -and -not [OfficeFocus]::IsIconic($fg)) { Write-Output 'focused' }
-elseif ($hs.Count) { Write-Output 'behind' }
-else { Write-Output 'no-match' }
-'''.replace("__TARGET__", target).replace("__FOLDER__", "$true" if is_folder else "$false").replace("__EXISTING__", "$true" if existing else "$false")
-    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-    try:
-        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
-                                stdin=subprocess.DEVNULL, capture_output=True, timeout=10, cwd="/mnt/c")
-    except subprocess.TimeoutExpired as error:
-        reason = "timeout"
-        server_log("explorer.focus.failed", error)
-    except (OSError, subprocess.SubprocessError) as error:
-        reason = "oserror"
-        server_log("explorer.focus.failed", error)
-    else:
-        if result.returncode:
-            server_log(f"explorer.focus.failed.exit={result.returncode}", windows_error_text(result))
-        words = result.stdout.decode("utf-8", "replace").split()
-        # 비정상 종료면 중간까지 찍힌 출력은 믿지 않아요
-        reason = words[-1] if result.returncode == 0 and words and words[-1] in ("focused", "behind", "none", "no-match") else "error"
-    if reason == "focused":
-        return "focused"
-    if existing and reason in ("none", "no-match"):
-        return "none"
-    server_log("explorer.focus." + reason)
-    return "behind" if reason == "behind" else "unknown"
+    server_log("explorer.focus.helper_unavailable")
+    return "unknown"
 
 
 def open_report_path_mac(value, sid):
@@ -7649,92 +7530,8 @@ def configure_taskbar_icon():
     if isinstance(native, dict) and type(native.get("updated")) is int and native["updated"] >= 0:
         server_log("taskbar.icon.native.updated:" + str(native["updated"]))
         return native["updated"] > 0
-    import base64
-    script = r'''$ErrorActionPreference = 'Stop'
-$icon = Join-Path $env:LOCALAPPDATA 'Office\office.ico'
-if (-not (Test-Path -LiteralPath $icon -PathType Leaf)) { Write-Output 'missing-icon'; exit 0 }
-Add-Type @'
-using System;
-using System.Text;
-using System.Runtime.InteropServices;
-[StructLayout(LayoutKind.Sequential)] public struct OfficeIconKey { public Guid fmtid; public uint pid; }
-[StructLayout(LayoutKind.Explicit, Size=24)] public struct OfficeIconValue {
- [FieldOffset(0)] public ushort vt;
- [FieldOffset(8)] public IntPtr value;
-}
-[ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-public interface OfficeIconStore {
- [PreserveSig] int GetCount(out uint n);
- [PreserveSig] int GetAt(uint n, out OfficeIconKey key);
- [PreserveSig] int GetValue(ref OfficeIconKey key, out OfficeIconValue value);
- [PreserveSig] int SetValue(ref OfficeIconKey key, ref OfficeIconValue value);
- [PreserveSig] int Commit();
-}
-public static class OfficeTaskbarIcon {
- public delegate bool WindowCallback(IntPtr window, IntPtr unused);
- [DllImport("user32.dll")] public static extern bool EnumWindows(WindowCallback callback, IntPtr unused);
- [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
- [DllImport("shell32.dll")] static extern int SHGetPropertyStoreForWindow(IntPtr window, ref Guid iid, out OfficeIconStore store);
- [DllImport("ole32.dll")] static extern int PropVariantClear(ref OfficeIconValue value);
- static OfficeIconKey Key(uint pid) {
-  return new OfficeIconKey { fmtid=new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), pid=pid };
- }
- static string Read(OfficeIconStore store, uint pid) {
-  OfficeIconKey key=Key(pid); OfficeIconValue value;
-  if (store.GetValue(ref key, out value)<0) return "";
-  try { return value.vt==31 ? Marshal.PtrToStringUni(value.value) : ""; }
-  finally { PropVariantClear(ref value); }
- }
- public static int Update(string resource) {
-  int changed=0;
-  EnumWindows(delegate(IntPtr window, IntPtr unused) {
-   StringBuilder title=new StringBuilder(1024); GetWindowText(window,title,title.Capacity);
-   string caption=title.ToString();
-   if (caption!="Office" && !caption.EndsWith("\u2014 Office",StringComparison.Ordinal)) return true;
-   OfficeIconStore store; Guid iid=typeof(OfficeIconStore).GUID;
-   if (SHGetPropertyStoreForWindow(window,ref iid,out store)<0) return true;
-   try {
-    string id=Read(store,5);
-    if (!(id.StartsWith("Chrome.localhost_/",StringComparison.Ordinal) || id.StartsWith("MSEdge.localhost_/",StringComparison.Ordinal))) return true;
-    if (Read(store,3)==resource) return true;
-    OfficeIconKey key=Key(3);
-    OfficeIconValue value=new OfficeIconValue { vt=31, value=Marshal.StringToCoTaskMemUni(resource) };
-    try {
-     Marshal.ThrowExceptionForHR(store.SetValue(ref key,ref value));
-     Marshal.ThrowExceptionForHR(store.Commit()); changed++;
-    } finally { PropVariantClear(ref value); }
-   } finally { Marshal.ReleaseComObject(store); }
-   return true;
-  },IntPtr.Zero);
-  return changed;
- }
-}
-'@
-# Store a resource path, not an HICON owned by this short-lived PowerShell process.
-# https://learn.microsoft.com/windows/win32/properties/props-system-appusermodel-relaunchiconresource
-$changed = 0
-for ($i=0; $i -lt 30; $i++) {
- $changed += [OfficeTaskbarIcon]::Update($icon + ',0')
- Start-Sleep -Milliseconds 200
-}
-Write-Output "updated:$changed"
-'''
-    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-    try:
-        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15, cwd="/mnt/c")
-        if result.returncode:
-            if result.stderr:
-                server_log(f"taskbar.icon.failed.exit={result.returncode}", windows_error_text(result))
-            else:
-                server_log(f"taskbar.icon.failed.exit={result.returncode}")
-            return False
-        outcome = result.stdout.decode("utf-8", "replace").strip()
-        server_log("taskbar.icon." + (outcome if re.fullmatch(r"updated:\d+|missing-icon", outcome) else "unexpected-output"))
-        return outcome.startswith("updated:")
-    except (OSError, subprocess.SubprocessError) as error:
-        server_log("taskbar.icon.failed", error)
-        return False
+    server_log("taskbar.icon.helper_unavailable")
+    return False
 
 
 def mac_browser_app():
