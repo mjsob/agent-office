@@ -1054,6 +1054,10 @@ const updateAlertKey = () => `${updateKey()}:${updateState.state || ""}:${update
 function dismissUpdate(today, restoreFocus = true) {
   if (today && (updateSubmitting || ["running", "restarting", "failed"].includes(updateState.state))) return;
   hiddenUpdateAlert = updateAlertKey();
+  // 업데이트 끝 알림은 닫은 점검 기록을 저장해 새로고침해도 다시 안 띄워요
+  if (updateState.review?.id && updateState.review.state === "applied") {
+    try { localStorage.officeUpdateAppliedClosed = updateState.review.id; } catch (e) {}
+  }
   if (today) {
     try { localStorage.officeUpdateHidden = JSON.stringify({date: updateDay(), version: updateState.latest}); } catch (e) {}
   } else closedUpdateVersions.add(updateState.latest);
@@ -1119,7 +1123,9 @@ function renderUpdate(u = updateState) {
     const saved = JSON.parse(localStorage.officeUpdateHidden || "null");
     dismissed ||= saved?.date === updateDay() && saved?.version === u.latest;
   } catch (e) {}
-  const eligible = !!(u.available || busy || failed || u.error || reviewVisible);
+  let appliedClosed = false;
+  try { appliedClosed = !!u.review?.id && u.review.state === "applied" && localStorage.officeUpdateAppliedClosed === u.review.id; } catch (e) {}
+  const eligible = !!(u.available || busy || failed || u.error || (reviewVisible && !appliedClosed));
   const visible = $("#settings").hidden && (updatePanelOpen || (eligible && hiddenUpdateAlert !== updateAlertKey() && (busy || failed || !dismissed || reopenedUpdateKey === updateKey())));
   if (visible && $("#updateNotice").hidden) resetUpdateNotes();
   $("#updateNotice").hidden = !visible;
